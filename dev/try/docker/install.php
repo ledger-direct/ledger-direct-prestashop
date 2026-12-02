@@ -25,7 +25,7 @@
  *     - otherwise the shop's own testnet wallet: created from the faucet on the first start, with
  *       trust lines to the RLUSD and USDC issuers of the core's StablecoinRegistry, and created anew
  *       when the testnet was reset (see wallet.php)
- *     - XRP always; RLUSD and USDC when the account has the trust lines
+ *     - XRP always; RLUSD and USDC each when the account has its trust line
  *     - XAH to the shop's own Xahau testnet account (wallet.php xahau), made and funded on first
  *       start; while the Xahau testnet does not answer, XAH stays as it was and the next start tries again
  *
@@ -114,8 +114,11 @@ function wallet(string ...$args): int
 }
 
 /**
- * The shop's own testnet account with its trust lines; [address, whether RLUSD and USDC can be paid].
- * The trust-line limits come from the core's StablecoinRegistry, the one source of issuer addresses.
+ * The shop's own testnet account with its trust lines; [address, [asset => whether it can be paid]].
+ * Each trust line is set by itself, so an issuer that is not on the testnet (after a testnet reset)
+ * leaves its own asset off and not the other one. The line "<asset> is off: its issuer r… is not on
+ * the testnet" is what dev/try/browser/reset.mjs reads. The trust-line limits come from the core's
+ * StablecoinRegistry, the one source of issuer addresses.
  */
 function ownWallet(): array
 {
@@ -134,13 +137,31 @@ function ownWallet(): array
     $address = json_decode((string) file_get_contents(WALLET_FILE), true)['address'];
 
     $registry = new StablecoinRegistry();
-    $lines = [$registry->getRLUSDAmount('testnet', '1000000'), $registry->getUSDCAmount('testnet', '1000000')];
-    $trusted = wallet('trust', WALLET_FILE, json_encode($lines)) === 0;
-    if (!$trusted) {
-        out('the trust lines could not be set; RLUSD and USDC stay off for now, the next start tries again');
+    $limits = [
+        'RLUSD' => $registry->getRLUSDAmount('testnet', '1000000'),
+        'USDC' => $registry->getUSDCAmount('testnet', '1000000'),
+    ];
+    $stablecoins = [];
+    foreach ($limits as $asset => $limit) {
+        $code = wallet('trust', WALLET_FILE, json_encode([$limit]));
+        $stablecoins[$asset] = $code === 0;
+        if ($code === 5) {
+            out("{$asset} is off: its issuer {$limit['issuer']} is not on the testnet; the next start tries again");
+        } elseif ($code !== 0) {
+            out("{$asset} is off: its trust line could not be set; the next start tries again");
+        }
     }
 
-    return [$address, $trusted];
+    return [$address, $stablecoins];
+}
+
+/** "XRP only", "XRP and RLUSD", "XRP, RLUSD and USDC": XRP and the stablecoins that are on. */
+function assetList(array $stablecoins): string
+{
+    $assets = array_merge(['XRP'], array_keys(array_filter($stablecoins)));
+    $last = array_pop($assets);
+
+    return $assets === [] ? $last . ' only' : implode(', ', $assets) . ' and ' . $last;
 }
 
 function shop(): void
@@ -230,7 +251,9 @@ function configure(): void
         throw new RuntimeException("LD_TESTNET_ACCOUNT is not an XRPL address: {$own}");
     }
     if ($own !== '') {
-        [$account, $stablecoins] = [$own, getenv('LD_STABLECOINS') !== '0'];
+        // Your own account: both on unless LD_STABLECOINS=0, unchecked; the trust lines are yours to set.
+        $both = getenv('LD_STABLECOINS') !== '0';
+        [$account, $stablecoins] = [$own, ['RLUSD' => $both, 'USDC' => $both]];
     } else {
         [$account, $stablecoins] = ownWallet();
     }
@@ -252,8 +275,8 @@ function configure(): void
         PrestaShopConfigProvider::KEY_DESTINATION_ACCOUNT => $account,
         PrestaShopConfigProvider::KEY_QUOTE_EXPIRY => 300,
         PrestaShopConfigProvider::KEY_ASSET_XRP => 1,
-        PrestaShopConfigProvider::KEY_ASSET_RLUSD => $stablecoins ? 1 : 0,
-        PrestaShopConfigProvider::KEY_ASSET_USDC => $stablecoins ? 1 : 0,
+        PrestaShopConfigProvider::KEY_ASSET_RLUSD => $stablecoins['RLUSD'] ? 1 : 0,
+        PrestaShopConfigProvider::KEY_ASSET_USDC => $stablecoins['USDC'] ? 1 : 0,
         PrestaShopConfigProvider::KEY_XAHAU_NETWORK => PrestaShopConfigProvider::NETWORK_TESTNET,
     ] as $key => $value) {
         Configuration::updateValue($key, $value);
@@ -262,8 +285,8 @@ function configure(): void
     $cron = Context::getContext()->link->getModuleLink('ledgerdirect', 'cron', ['token' => PrestaShopConfigProvider::getCronToken()], false);
     file_put_contents(CRON_FILE, parse_url($cron, PHP_URL_PATH) . '?' . parse_url($cron, PHP_URL_QUERY));
 
-    out("receiving account {$account} (" . ($own !== '' ? 'yours' : "the shop's own testnet wallet") . '); XRP'
-        . ($stablecoins ? ', RLUSD and USDC' : ' only')
+    out("receiving account {$account} (" . ($own !== '' ? 'yours' : "the shop's own testnet wallet") . '); '
+        . assetList($stablecoins)
         . ($xahau !== null ? "; XAH to the shop's Xahau testnet account {$xahau}" : ''));
 }
 
