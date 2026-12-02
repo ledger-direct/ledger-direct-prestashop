@@ -1,0 +1,95 @@
+name: Release archive
+description: >-
+  Builds build/ledgerdirect.zip from the commit that is checked out: the module as a merchant
+  uploads it in the Back Office. `git archive` applies the export-ignore rules in .gitattributes,
+  so tests and tooling stay out; runtime dependencies are bundled because PrestaShop does not run
+  Composer for a module; every directory gets an index.php, as the marketplace validator requires.
+  The archive is checked before it is zipped. The calling job checks the repository out and sets
+  up PHP with Composer. ci.yml calls this for every push and pull request, release.yml for a
+  version tag, so a release ships an archive built and checked the way its pull request was.
+outputs:
+  zip:
+    description: The archive, as a path in the workspace
+    value: build/ledgerdirect.zip
+  version:
+    description: The version the module class and config.xml both name
+    value: ${{ steps.version.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - name: Export the module sources
+      shell: bash
+      run: |
+        mkdir -p build
+        git archive --format=tar --prefix=ledgerdirect/ HEAD | tar -x -C build
+
+    - name: Bundle runtime dependencies
+      working-directory: build/ledgerdirect
+      shell: bash
+      run: composer install --no-dev --no-interaction --no-progress --optimize-autoloader --classmap-authoritative
+
+    - name: Guard every directory with an index.php
+      working-directory: build/ledgerdirect
+      shell: bash
+      run: |
+        find . -type d -not -exec test -e '{}/index.php' \; -print | while read -r dir; do
+          cp index.php "$dir/index.php"
+        done
+
+    - name: Check the archive for development leftovers
+      working-directory: build/ledgerdirect
+      shell: bash
+      run: |
+        for forbidden in dev tests .gitattributes .gitignore .github payment_page.png; do
+          if [ -e "$forbidden" ]; then
+            echo "::error::$forbidden must not ship in the release archive"
+            exit 1
+          fi
+        done
+        test -f ledgerdirect.php && test -f logo.png && test -f LICENSE.md && test -d vendor/hardcastle/ledger-direct-core
+
+    # The PrestaShop Addons technical standards reject a module automatically for any of these.
+    - name: Check the archive against the Addons technical standards
+      working-directory: build/ledgerdirect
+      shell: bash
+      run: |
+        failed=0
+        grep -q 'Require all denied' .htaccess 2>/dev/null \
+          || { echo "::error::.htaccess denying direct access to PHP files is missing"; failed=1; }
+        for file in $(find . -path ./vendor -prune -o -name '*.php' ! -name index.php -print); do
+          grep -q "defined('_PS_VERSION_')" "$file" \
+            || { echo "::error file=${file#./}::the _PS_VERSION_ guard is missing"; failed=1; }
+        done
+        grep -q "'max' => '9.99.99'" ledgerdirect.php \
+          || { echo "::error::ps_versions_compliancy must name a fixed max version, not _PS_VERSION_"; failed=1; }
+        # Every variable a template prints carries a modifier (escape, intval) or says nofilter.
+        if grep -n -E '\{\$[A-Za-z_][A-Za-z0-9_.]*\}|=> \$[A-Za-z_][A-Za-z0-9_.]*[],]' $(find views -name '*.tpl'); then
+          echo "::error::template output above is not escaped"; failed=1
+        fi
+        exit $failed
+
+    # config.xml is PrestaShop's cached copy of the module class's properties.
+    # Shipping it lets the upgrade scripts run right after the zip is uploaded
+    # (devdocs, "config.xml file"), as ps_wirepayment and ps_checkpayment do.
+    # PrestaShop regenerates it whenever it is older than ledgerdirect.php, so
+    # the committed copy must say the same version as the class, or every
+    # dev shop rewrites it and the working tree is dirty again.
+    - name: Check config.xml against the module class
+      id: version
+      working-directory: build/ledgerdirect
+      shell: bash
+      run: |
+        test -f config.xml || { echo "::error::config.xml is missing from the release archive"; exit 1; }
+        class_version=$(grep -o "this->version = '[^']*'" ledgerdirect.php | sed "s/.*'\(.*\)'/\1/")
+        xml_version=$(grep -o '<version>.*</version>' config.xml | sed -e 's/.*CDATA\[//' -e 's/\]\].*//')
+        echo "ledgerdirect.php: $class_version, config.xml: $xml_version"
+        if [ -z "$class_version" ] || [ "$class_version" != "$xml_version" ]; then
+          echo "::error::config.xml says version '$xml_version' but ledgerdirect.php says '$class_version' — load the module once in a shop so PrestaShop regenerates it, then commit it with the version bump"
+          exit 1
+        fi
+        echo "version=$class_version" >> "$GITHUB_OUTPUT"
+
+    - name: Create the zip
+      working-directory: build
+      shell: bash
+      run: zip -qr ledgerdirect.zip ledgerdirect
