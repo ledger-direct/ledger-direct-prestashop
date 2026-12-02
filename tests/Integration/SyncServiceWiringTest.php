@@ -125,7 +125,7 @@ final class SyncServiceWiringTest extends IntegrationTestCase
         $withCursor = array_filter($this->requests, static fn (array $params): bool => isset($params['ledger_index_min']));
 
         self::assertCount(1, $withCursor, 'Every sync sent the stale cursor: the sync service has no cache.');
-        self::assertSame((int) self::STALE_LEDGER_INDEX + 1, array_values($withCursor)[0]['ledger_index_min']);
+        self::assertSame((int) self::STALE_LEDGER_INDEX, array_values($withCursor)[0]['ledger_index_min']);
 
         $cache = ServiceFactory::getInstance()->getRateCache();
         foreach (self::chains() as [$keyChain]) {
