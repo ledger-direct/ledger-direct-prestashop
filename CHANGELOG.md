@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The module zip is a download: every version from 0.8.1 on has a GitHub release with
+  `ledgerdirect.zip`, and the README links the newest one. Before, the zip existed only as an
+  artifact of the CI run
+
 ## 0.8.1
 
 - Try shop (`dev/try`): RLUSD and USDC are switched on each by itself. While one issuer is not on the

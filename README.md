@@ -115,8 +115,14 @@ no login is required.
 
 ## Installation
 
-Install the module from the Back Office (Modules → Module Manager → Upload a module) or drop this
-directory into `modules/` as `ledgerdirect`.
+Download
+[`ledgerdirect.zip`](https://github.com/ledger-direct/ledger-direct-prestashop/releases/latest/download/ledgerdirect.zip),
+the module with its dependencies, and upload it in the Back Office (Modules → Module Manager → Upload
+a module). The link always points to the newest version; every version is on the
+[releases page](https://github.com/ledger-direct/ledger-direct-prestashop/releases).
+
+A checkout of this repository works too, as `modules/ledgerdirect`. It carries no dependencies:
+run `composer install --no-dev` in it first.
 
 Installing creates two tables for ledger data plus one for payment records, and registers the
 "Awaiting XRPL payment" order state. Uninstalling deliberately **keeps** the tables: the
