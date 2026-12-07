@@ -1,0 +1,81 @@
+# A release is a git tag that is the version of the module class. Pushing the tag builds the archive
+# from exactly that commit, with the steps ci.yml checks every pull request with
+# (.github/actions/release-archive), and publishes a GitHub release: ledgerdirect.zip as its one
+# asset, the tag's section of CHANGELOG.md as its notes.
+#
+# The asset has no version in its name, so that
+#   https://github.com/ledger-direct/ledger-direct-prestashop/releases/latest/download/ledgerdirect.zip
+# is one link that follows the newest release. The README gives it; the release is where a merchant
+# gets the module (LD-0014).
+#
+# The tag belongs on the merge commit of the release pull request (task: release <version>), not
+# before it: a tag cannot be moved (.github/rulesets/tags.json). A tag whose commit names another
+# version is refused here and gets no release; the version then needs a new number.
+#
+# E2E (testnet) and the try stack run on the same tag in workflows of their own. They do not hold
+# the release back.
+name: Release
+
+on:
+  push:
+    # version tags only (1.9.0)
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+
+# Read-only by default; only the release job may write, to publish the release.
+permissions:
+  contents: read
+
+env:
+  # As in ci.yml: the archive is built with the oldest PHP the module supports.
+  PHP_MIN: '8.2'
+
+jobs:
+  release:
+    name: Archive and GitHub release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ env.PHP_MIN }}
+          coverage: none
+
+      # The tag is the version everywhere: in the Module Manager, in config.xml, in the changelog.
+      # A module class that says something else would install as one version and be released as
+      # another; refuse it before anything is built.
+      - name: The tag is the version of the module class
+        run: |
+          version=$(grep -o "this->version = '[^']*'" ledgerdirect.php | sed "s/.*'\(.*\)'/\1/")
+          echo "tag ${GITHUB_REF_NAME}, ledgerdirect.php ${version}"
+          if [ "${GITHUB_REF_NAME}" != "${version}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} is not the version of ledgerdirect.php (${version}); was the tag set before the release pull request was merged?"
+            exit 1
+          fi
+
+      - name: Build and check the archive
+        id: archive
+        uses: ./.github/actions/release-archive
+
+      # The tag's section of the changelog, taken as it is. An empty section is a mistake worth
+      # stopping for: the release pull request renames "Unreleased" to the version.
+      - name: Release notes from the changelog
+        run: |
+          awk -v heading="## ${GITHUB_REF_NAME}" '$0==heading{found=1;next} /^## /{found=0} found' CHANGELOG.md > section.md
+          grep -q '[^[:space:]]' section.md || { echo "::error::CHANGELOG.md has no section '## ${GITHUB_REF_NAME}'"; exit 1; }
+          {
+            printf 'Upload `ledgerdirect.zip` in the Back Office under Modules → Module Manager → Upload a module. For PrestaShop 9, PHP 8.2 or newer.\n\n'
+            printf '## Changes\n'
+            cat section.md
+          } > notes.md
+          cat notes.md
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZIP: ${{ steps.archive.outputs.zip }}
+        run: gh release create "${GITHUB_REF_NAME}" "${ZIP}" --title "${GITHUB_REF_NAME}" --notes-file notes.md --verify-tag

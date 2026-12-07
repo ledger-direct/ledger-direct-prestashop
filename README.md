@@ -281,7 +281,12 @@ that boots from a dump; the same stack can be started locally with
 
 The release job builds the zip a merchant uploads: `git archive` applies the `export-ignore` rules
 in `.gitattributes`, runtime dependencies are bundled with `composer install --no-dev`, and every
-directory gets an `index.php`. The zip is attached to the workflow run as an artifact.
+directory gets an `index.php`. The zip is attached to the workflow run as an artifact. Its steps
+are an action of this repository, `.github/actions/release-archive`.
+
+A version tag runs `.github/workflows/release.yml`: the same action builds the zip from the tagged
+commit, and a GitHub release is published with `ledgerdirect.zip` as its asset and the tag's section
+of `CHANGELOG.md` as its notes. A tag that is not the version in `ledgerdirect.php` gets no release.
 
 `ci.yml` and `try.yml` each end in one job that sums up the others, *CI passed* and *Try passed*.
 These two are the checks a merge into `main` requires. A job skipped on purpose (a pull request that
