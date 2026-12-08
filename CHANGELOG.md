@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.2
 
 - Payment page: the QR code of an expired amount is blurred, also the one the server draws (payment-ui 0.6.1)
 - Payment page: every load looks for the payment (throttled); a new amount is requested only by POST
