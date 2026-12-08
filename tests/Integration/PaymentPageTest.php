@@ -16,13 +16,19 @@ declare(strict_types=1);
 
 namespace LedgerDirect\Tests\Integration;
 
+use GuzzleHttp\Psr7\Response;
 use Hardcastle\LedgerDirect\Core\Payment\PaymentIntent;
 use Hardcastle\LedgerDirect\Core\Xrpl\XrplTransaction;
+use LedgerDirect\Chain\SupportedChains;
 use LedgerDirect\Install\Installer;
 use LedgerDirect\Port\PrestaShopConfigProvider;
 use LedgerDirect\Service\PaymentSyncService;
 use LedgerDirect\Service\ServiceFactory;
 use LedgerDirect\Storage\OrderPaymentIntentRepository;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Psr\Http\Client\ClientInterface;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
 
 /**
  * The payment page as a customer's browser receives it — over HTTP, through
@@ -46,6 +52,10 @@ final class PaymentPageTest extends IntegrationTestCase
     private string $previousDestination;
     private string $previousNetwork;
     private ?string $seededRateKey = null;
+    /** @var array<string, mixed> the factory's properties before a stub went in */
+    private array $savedFactory = [];
+    /** @var array<string, mixed>|null the request parameters before a test set its own */
+    private ?array $savedGet = null;
 
     protected function setUp(): void
     {
@@ -63,6 +73,14 @@ final class PaymentPageTest extends IntegrationTestCase
 
     protected function tearDown(): void
     {
+        foreach ($this->savedFactory as $property => $value) {
+            (new \ReflectionProperty(ServiceFactory::class, $property))->setValue(ServiceFactory::getInstance(), $value);
+        }
+
+        if ($this->savedGet !== null) {
+            $_GET = $this->savedGet;
+        }
+
         self::removeUnpricedCurrency();
 
         if ($this->seededRateKey !== null) {
@@ -214,6 +232,239 @@ final class PaymentPageTest extends IntegrationTestCase
     }
 
     /**
+     * @return array<string, array{0: bool}>
+     */
+    public static function friendlyUrls(): array
+    {
+        return ['with friendly URLs' => [true], 'without friendly URLs' => [false]];
+    }
+
+    /**
+     * "Check payment now" without JavaScript: a GET form to the page itself.
+     * A browser drops the query of a GET form's action, so the page's own
+     * parameters are hidden fields: the order and its key, and without
+     * friendly URLs also fc, module and controller. The form is submitted as
+     * a browser does it, twice: each time the page again, with the hint that
+     * nothing has arrived, and no new quote. Getting a new amount stays a POST.
+     */
+    #[DataProvider('friendlyUrls')]
+    public function testCheckingWithoutJavaScriptIsAGetFormThatReloadsThePage(bool $friendly): void
+    {
+        $orderId = (int) $this->order->id;
+        $before = $this->intents->find($orderId);
+        $previous = \Configuration::get('PS_REWRITING_SETTINGS');
+        \Configuration::updateValue('PS_REWRITING_SETTINGS', $friendly ? 1 : 0);
+
+        try {
+            [$status, $html] = $this->fetch($friendly ? $this->pageUrl() : $this->pageUrlWithoutFriendlyUrls());
+            self::assertSame(200, $status);
+
+            $page = self::dom($html);
+            $form = self::single($page, '//form[@data-ld-check-form]');
+            self::assertSame('get', strtolower($form->getAttribute('method')));
+            self::assertSame('post', strtolower(self::single($page, '//form[.//button[@name="ld_refresh"]]')->getAttribute('method')), 'a new amount changes the order');
+
+            $action = $form->getAttribute('action');
+            self::assertNull(parse_url($action, PHP_URL_QUERY), 'a browser drops the query of a GET form\'s action');
+            $fields = self::submitted($page, $form);
+            self::assertSame((string) $orderId, $fields['id_order'] ?? null);
+            self::assertSame($this->order->secure_key, $fields['key'] ?? null);
+            self::assertSame('1', $fields['ld_check'] ?? null);
+            if ($friendly) {
+                self::assertStringEndsWith('/module/ledgerdirect/payment', (string) parse_url($action, PHP_URL_PATH));
+                self::assertArrayNotHasKey('fc', $fields);
+            } else {
+                self::assertStringEndsWith('/index.php', (string) parse_url($action, PHP_URL_PATH));
+                self::assertSame('module', $fields['fc'] ?? null);
+                self::assertSame('ledgerdirect', $fields['module'] ?? null);
+                self::assertSame('payment', $fields['controller'] ?? null);
+            }
+
+            foreach ([1, 2] as $press) {
+                $this->markEveryAccountSynced();
+                [$status, $html] = $this->fetch($action . '?' . http_build_query($fields));
+                self::assertSame(200, $status, "press {$press}: the page again, not a redirect");
+
+                $checked = self::dom($html);
+                self::assertSame('waiting', self::single($checked, '//*[@data-ld-page]')->getAttribute('data-ld-state'), "press {$press}");
+                self::assertFalse(self::single($checked, '//*[@data-ld-toast]')->hasAttribute('hidden'), "press {$press}: the check ran and found nothing");
+                self::assertSame($fields, self::submitted($checked, self::single($checked, '//form[@data-ld-check-form]')), "press {$press}: the same form again");
+            }
+        } finally {
+            \Configuration::updateValue('PS_REWRITING_SETTINGS', $previous);
+        }
+
+        self::assertSame($before->toArray(), $this->intents->find($orderId)?->toArray(), 'no new quote, nothing written');
+        self::assertTrue(PaymentSyncService::isAwaitingPaymentById($orderId));
+    }
+
+    /**
+     * The time the amount is guaranteed, as a browser without JavaScript
+     * shows it: minutes and seconds, the form the script writes into the same
+     * place, in front of "minutes".
+     */
+    public function testTheGuaranteedTimeReadsInMinutesAndSeconds(): void
+    {
+        $orderId = (int) $this->order->id;
+        $this->intents->save($orderId, PaymentIntent::fromArray(['expiry' => time() + 260] + $this->intents->find($orderId)->toArray()));
+
+        [$status, $html] = $this->fetchPage();
+        $page = self::dom($html);
+        $countdown = trim(self::single($page, '//*[@data-ld-countdown]')->textContent);
+        $timer = (string) preg_replace('/\s+/', ' ', trim(self::single($page, '//*[@data-ld-timer]')->textContent));
+
+        self::assertSame(200, $status);
+        // 260 seconds are 4:20; a slow run may have used a few of them.
+        self::assertMatchesRegularExpression('/^4:(1[0-9]|20)$/', $countdown, 'minutes and seconds, not 260');
+        self::assertSame('Amount guaranteed for ' . $countdown . ' minutes', $timer);
+    }
+
+    /**
+     * A check is a GET that a browser may repeat or keep as a bookmark, so it
+     * reaches the ledger node no more often than the poll: once per throttle
+     * window and receiving account, however often it is sent.
+     *
+     * In this process, as the front controller handles the check, with a node
+     * stub that counts: the web server's process cannot be given a stub.
+     */
+    public function testARepeatedCheckAsksTheNodeOncePerThrottleWindow(): void
+    {
+        // An account no throttle mark exists for yet, so the first check syncs.
+        $account = 'rCheckThrottle' . bin2hex(random_bytes(8));
+        \Configuration::updateValue(PrestaShopConfigProvider::KEY_DESTINATION_ACCOUNT, $account);
+
+        $requests = [];
+        $this->replaceInFactory('httpClient', new class($requests) implements ClientInterface {
+            /** @param list<array<string, mixed>> $requests */
+            public function __construct(private array &$requests)
+            {
+            }
+
+            public function sendRequest(RequestInterface $request): ResponseInterface
+            {
+                $this->requests[] = json_decode((string) $request->getBody(), true)['params'][0] ?? [];
+
+                return new Response(200, ['Content-Type' => 'application/json'], (string) json_encode(['result' => ['status' => 'success', 'transactions' => []]]));
+            }
+        });
+        $this->replaceInFactory('syncServices', []);
+
+        require_once _PS_MODULE_DIR_ . 'ledgerdirect/controllers/front/payment.php';
+        $this->savedGet = $_GET;
+        $_GET = [
+            'module' => 'ledgerdirect',
+            'controller' => 'payment',
+            'id_order' => (string) $this->order->id,
+            'key' => $this->order->secure_key,
+            'ld_check' => '1',
+        ];
+        $controller = \Context::getContext()->controller;
+
+        try {
+            for ($press = 1; $press <= 3; ++$press) {
+                (new \LedgerdirectPaymentModuleFrontController())->postProcess();
+            }
+        } finally {
+            \Context::getContext()->controller = $controller;
+            \Db::getInstance()->execute(
+                'DELETE FROM `' . _DB_PREFIX_ . Installer::TABLE_RATE_CACHE . '`
+                 WHERE `cache_key` LIKE "%' . pSQL(substr(hash('sha256', $account), 0, 16)) . '%"'
+            );
+        }
+
+        $toTheAccount = array_filter($requests, static fn (array $params): bool => ($params['account'] ?? null) === $account);
+        self::assertCount(1, $toTheAccount, 'three checks inside the window, one sync');
+        self::assertTrue(PaymentSyncService::isAwaitingPaymentById((int) $this->order->id));
+    }
+
+    /**
+     * The throttle mark for every receiving account the shop syncs, so that a
+     * check over HTTP asks no ledger node. The mark lasts a few seconds: set
+     * it right before each request.
+     */
+    private function markEveryAccountSynced(): void
+    {
+        $config = ServiceFactory::getInstance()->getConfigProvider();
+        foreach (SupportedChains::chains() as $chain) {
+            $account = $config->getDestinationAccount($chain);
+            if ($account !== '') {
+                ServiceFactory::getInstance()->getSyncThrottle($chain)->markSynced($config->getNetwork($chain), $account);
+            }
+        }
+    }
+
+    private function replaceInFactory(string $property, mixed $value): void
+    {
+        $reflection = new \ReflectionProperty(ServiceFactory::class, $property);
+        $this->savedFactory[$property] ??= $reflection->getValue(ServiceFactory::getInstance());
+        $reflection->setValue(ServiceFactory::getInstance(), $value);
+    }
+
+    private function pageUrl(): string
+    {
+        return \Context::getContext()->link->getModuleLink(
+            'ledgerdirect',
+            'payment',
+            ['id_order' => (int) $this->order->id, 'key' => $this->order->secure_key],
+            true
+        );
+    }
+
+    /** The page as PrestaShop links it without friendly URLs: index.php and the routing parameters. */
+    private function pageUrlWithoutFriendlyUrls(): string
+    {
+        $parts = parse_url($this->pageUrl());
+
+        return $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '')
+            . __PS_BASE_URI__ . 'index.php?' . http_build_query([
+                'fc' => 'module',
+                'module' => 'ledgerdirect',
+                'controller' => 'payment',
+                'id_order' => (int) $this->order->id,
+                'key' => $this->order->secure_key,
+            ]);
+    }
+
+    private static function dom(string $html): \DOMXPath
+    {
+        $document = new \DOMDocument();
+        @$document->loadHTML($html);
+
+        return new \DOMXPath($document);
+    }
+
+    private static function single(\DOMXPath $page, string $query): \DOMElement
+    {
+        $nodes = $page->query($query);
+        self::assertNotFalse($nodes);
+        self::assertSame(1, $nodes->length, $query);
+        $node = $nodes->item(0);
+        self::assertInstanceOf(\DOMElement::class, $node);
+
+        return $node;
+    }
+
+    /**
+     * What a browser sends for the form when its button is pressed: the named
+     * inputs and the button's own name and value.
+     *
+     * @return array<string, string>
+     */
+    private static function submitted(\DOMXPath $page, \DOMElement $form): array
+    {
+        $fields = [];
+        $nodes = $page->query('.//input[@name] | .//button[@type="submit"][@name]', $form);
+        self::assertNotFalse($nodes);
+
+        foreach ($nodes as $node) {
+            self::assertInstanceOf(\DOMElement::class, $node);
+            $fields[$node->getAttribute('name')] = $node->getAttribute('value');
+        }
+
+        return $fields;
+    }
+
+    /**
      * @return array{int, string} HTTP status and body
      */
     public function testAPollThatFindsAnotherRunBookingStillMovesThePageOn(): void
@@ -243,12 +494,7 @@ final class PaymentPageTest extends IntegrationTestCase
 
     private function fetchPage(): array
     {
-        return $this->fetch(\Context::getContext()->link->getModuleLink(
-            'ledgerdirect',
-            'payment',
-            ['id_order' => (int) $this->order->id, 'key' => $this->order->secure_key],
-            true
-        ));
+        return $this->fetch($this->pageUrl());
     }
 
     public function testARefreshBlockedByAnotherRunKeepsThePaymentOnThePage(): void

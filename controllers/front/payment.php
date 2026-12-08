@@ -16,6 +16,7 @@ use Hardcastle\LedgerDirect\Core\Payment\PaymentIntent;
 use Hardcastle\LedgerDirect\Core\Presentation\AccentColor;
 use Hardcastle\LedgerDirect\Core\Price\PriceUnavailableException;
 use LedgerDirect\Chain\SupportedChains;
+use LedgerDirect\Presentation\GetForm;
 use LedgerDirect\Presentation\PageLogo;
 use LedgerDirect\Presentation\PaymentIntentPresenter;
 use LedgerDirect\Presentation\WalletLibrary;
@@ -60,6 +61,13 @@ class LedgerdirectPaymentModuleFrontController extends ModuleFrontController
      * This is also the whole no-JavaScript story. Polling is a convenience for
      * browsers that run it; without this button, a customer with scripts
      * disabled would have no way to move the page forward at all.
+     *
+     * The button is a GET form to this page (ld_check=1 next to the page's own
+     * parameters), so the check is a reload of the page that a browser may
+     * repeat or keep as a bookmark. That is safe because the check goes
+     * through syncAndMatchOrder(), whose sync is throttled per receiving
+     * account like the poll's: a repeated check inside the window asks no
+     * node and matches against what is stored.
      */
     public function postProcess()
     {
@@ -185,6 +193,7 @@ class LedgerdirectPaymentModuleFrontController extends ModuleFrontController
         $orderCurrency = new Currency((int) $order->id_currency);
         $configProvider = ServiceFactory::getInstance()->getConfigProvider();
         $shopName = (string) $this->context->shop->name;
+        $selfUrl = $this->selfUrl($order);
 
         $this->context->smarty->assign([
             'ld_order_reference' => $order->reference,
@@ -196,7 +205,9 @@ class LedgerdirectPaymentModuleFrontController extends ModuleFrontController
             'ld_home_url' => $this->context->link->getPageLink('index', true),
             'ld_cart_url' => $this->context->link->getPageLink('cart', true, null, ['action' => 'show']),
             'ld_confirmation_url' => $this->confirmationUrl($order),
-            'ld_self_url' => $this->selfUrl($order),
+            'ld_self_url' => $selfUrl,
+            // "Check payment now": a GET form, whose action loses its query; see GetForm.
+            'ld_check_form' => GetForm::fromUrl($selfUrl),
             'ld_checked_no_payment' => $this->checkedWithoutResult,
             'ld_price_unavailable' => $priceUnavailable,
             'ld_poll_url' => $this->context->link->getModuleLink(
