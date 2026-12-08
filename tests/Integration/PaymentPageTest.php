@@ -281,7 +281,6 @@ final class PaymentPageTest extends IntegrationTestCase
             }
 
             foreach ([1, 2] as $press) {
-                $this->markEveryAccountSynced();
                 [$status, $html] = $this->fetch($action . '?' . http_build_query($fields));
                 self::assertSame(200, $status, "press {$press}: the page again, not a redirect");
 
@@ -320,16 +319,28 @@ final class PaymentPageTest extends IntegrationTestCase
     }
 
     /**
-     * A check is a GET that a browser may repeat or keep as a bookmark, so it
-     * reaches the ledger node no more often than the poll: once per throttle
-     * window and receiving account, however often it is sent.
-     *
-     * In this process, as the front controller handles the check, with a node
-     * stub that counts: the web server's process cannot be given a stub.
+     * @return array<string, array{0: array<string, string>}>
      */
-    public function testARepeatedCheckAsksTheNodeOncePerThrottleWindow(): void
+    public static function reloads(): array
     {
-        // An account no throttle mark exists for yet, so the first check syncs.
+        return ['"Check payment now"' => [['ld_check' => '1']], 'a plain reload' => [[]]];
+    }
+
+    /**
+     * Every render of the page looks at the ledger, the check as well as a
+     * plain reload, and both are GETs that a browser may repeat or keep as a
+     * bookmark. They reach the ledger node no more often than the poll: once
+     * per throttle window and receiving account, however often they are sent.
+     *
+     * In this process, as the front controller handles the request, with a
+     * node stub that counts: the web server's process cannot be given a stub.
+     *
+     * @param array<string, string> $parameters
+     */
+    #[DataProvider('reloads')]
+    public function testRepeatedReloadsAskTheNodeOncePerThrottleWindow(array $parameters): void
+    {
+        // An account no throttle mark exists for yet, so the first render syncs.
         $account = 'rCheckThrottle' . bin2hex(random_bytes(8));
         \Configuration::updateValue(PrestaShopConfigProvider::KEY_DESTINATION_ACCOUNT, $account);
 
@@ -356,8 +367,7 @@ final class PaymentPageTest extends IntegrationTestCase
             'controller' => 'payment',
             'id_order' => (string) $this->order->id,
             'key' => $this->order->secure_key,
-            'ld_check' => '1',
-        ];
+        ] + $parameters;
         $controller = \Context::getContext()->controller;
 
         try {
@@ -373,14 +383,86 @@ final class PaymentPageTest extends IntegrationTestCase
         }
 
         $toTheAccount = array_filter($requests, static fn (array $params): bool => ($params['account'] ?? null) === $account);
-        self::assertCount(1, $toTheAccount, 'three checks inside the window, one sync');
+        self::assertCount(1, $toTheAccount, 'three renders inside the window, one sync');
         self::assertTrue(PaymentSyncService::isAwaitingPaymentById((int) $this->order->id));
     }
 
     /**
+     * A plain reload shows what the poll would: a payment that settles the
+     * order moves the page on to the order confirmation, as on the other
+     * platforms; the customer has nothing left to do here.
+     */
+    public function testAPlainReloadThatFindsThePaymentMovesOnToTheOrder(): void
+    {
+        $orderId = (int) $this->order->id;
+        $hash = $this->plantPayment('15063780');
+
+        try {
+            [$status, , $location] = $this->fetchPage();
+        } finally {
+            \Db::getInstance()->execute('DELETE FROM `' . _DB_PREFIX_ . Installer::TABLE_TX . '` WHERE `hash` = "' . pSQL($hash) . '"');
+        }
+
+        self::assertSame(302, $status);
+        self::assertStringContainsString('order-confirmation', $location);
+        self::assertStringContainsString('id_order=' . $orderId, $location);
+        self::assertFalse(PaymentSyncService::isAwaitingPaymentById($orderId), 'the order is paid');
+        self::assertSame($hash, $this->intents->find($orderId)?->hash);
+    }
+
+    /**
+     * A payment that does not cover the amount is shown on a plain reload,
+     * with what is still missing; the page stays.
+     */
+    public function testAPlainReloadShowsAPartialPayment(): void
+    {
+        $orderId = (int) $this->order->id;
+        $hash = $this->plantPayment((string) (self::PARTIAL_XRP * 1000000));
+
+        try {
+            [$status, $html] = $this->fetchPage();
+        } finally {
+            \Db::getInstance()->execute('DELETE FROM `' . _DB_PREFIX_ . Installer::TABLE_TX . '` WHERE `hash` = "' . pSQL($hash) . '"');
+        }
+
+        self::assertSame(200, $status);
+        self::assertStringContainsString('data-ld-state="partial"', $html);
+        self::assertSame($hash, $this->intents->find($orderId)?->hash);
+        self::assertTrue(PaymentSyncService::isAwaitingPaymentById($orderId));
+    }
+
+    /**
+     * A new amount changes the order, so only the form's POST asks for one.
+     * The same parameter in a GET, from a bookmark or a link, renders the
+     * page as it is: the expired quote with its button, no new quote and no
+     * destination tag drawn.
+     */
+    public function testAGetWithTheRefreshParameterDoesNotRequestANewAmount(): void
+    {
+        $orderId = (int) $this->order->id;
+        $expired = PaymentIntent::fromArray(['expiry' => time() - 60] + $this->intents->find($orderId)->toArray());
+        $this->intents->save($orderId, $expired);
+        $this->seedExchangeRate();
+        $tagsBefore = $this->tagCounter();
+
+        [$status, $html] = $this->fetch(\Context::getContext()->link->getModuleLink(
+            'ledgerdirect',
+            'payment',
+            ['id_order' => $orderId, 'key' => $this->order->secure_key, 'ld_refresh' => 1],
+            true
+        ));
+
+        self::assertSame(200, $status);
+        self::assertStringContainsString('data-ld-state="expired"', $html);
+        self::assertStringContainsString('name="ld_refresh"', $html, 'the refresh stays on offer');
+        self::assertSame($expired->toArray(), $this->intents->find($orderId)?->toArray(), 'no new quote');
+        self::assertSame($tagsBefore, $this->tagCounter());
+    }
+
+    /**
      * The throttle mark for every receiving account the shop syncs, so that a
-     * check over HTTP asks no ledger node. The mark lasts a few seconds: set
-     * it right before each request.
+     * render over HTTP asks no ledger node. The mark lasts a few seconds:
+     * fetch() sets it right before each request.
      */
     private function markEveryAccountSynced(): void
     {
@@ -464,9 +546,6 @@ final class PaymentPageTest extends IntegrationTestCase
         return $fields;
     }
 
-    /**
-     * @return array{int, string} HTTP status and body
-     */
     public function testAPollThatFindsAnotherRunBookingStillMovesThePageOn(): void
     {
         $this->intents->save((int) $this->order->id, $this->intents->find((int) $this->order->id)->withFulfillment('HASH', self::AMOUNT_XRP, 'CTID'));
@@ -492,6 +571,9 @@ final class PaymentPageTest extends IntegrationTestCase
         self::assertTrue(PaymentSyncService::isAwaitingPaymentById((int) $this->order->id), 'the booking is left to the other run');
     }
 
+    /**
+     * @return array{int, string, string} HTTP status, body and the Location header
+     */
     private function fetchPage(): array
     {
         return $this->fetch($this->pageUrl());
@@ -723,23 +805,26 @@ final class PaymentPageTest extends IntegrationTestCase
     }
 
     /**
-     * @return array{int, string} HTTP status and body
+     * @return array{int, string, string} HTTP status, body and the Location header
      */
     private function fetchRefresh(): array
     {
-        return $this->fetch(\Context::getContext()->link->getModuleLink(
-            'ledgerdirect',
-            'payment',
-            ['id_order' => (int) $this->order->id, 'key' => $this->order->secure_key, 'ld_refresh' => 1],
-            true
-        ));
+        // As the expired block's form sends it: a POST to the page.
+        return $this->fetch($this->pageUrl(), ['ld_refresh' => '1']);
     }
 
     /**
-     * @return array{int, string} HTTP status and body
+     * Every render of the payment page syncs through the throttle; the mark
+     * set here keeps the request off the ledger node.
+     *
+     * @param array<string, string>|null $post a form to POST; a GET without
+     *
+     * @return array{int, string, string} HTTP status, body and the Location header
      */
-    private function fetch(string $url): array
+    private function fetch(string $url, ?array $post = null): array
     {
+        $this->markEveryAccountSynced();
+
         // The shop is reached on its own port inside the container, with the
         // Host header of the configured domain so PrestaShop does not
         // redirect to its canonical URL.
@@ -747,23 +832,31 @@ final class PaymentPageTest extends IntegrationTestCase
         $host = (string) ($parts['host'] ?? 'localhost') . (isset($parts['port']) ? ':' . $parts['port'] : '');
         $local = 'http://127.0.0.1' . ($parts['path'] ?? '/') . (isset($parts['query']) ? '?' . $parts['query'] : '');
 
-        $context = stream_context_create(['http' => [
+        $options = [
             'method' => 'GET',
             'header' => "Host: {$host}\r\nAccept: text/html\r\n",
             'follow_location' => 0,
             'ignore_errors' => true,
             'timeout' => 30,
-        ]]);
+        ];
+        if ($post !== null) {
+            $options['method'] = 'POST';
+            $options['header'] .= "Content-Type: application/x-www-form-urlencoded\r\n";
+            $options['content'] = http_build_query($post);
+        }
 
-        $body = (string) file_get_contents($local, false, $context);
+        $body = (string) file_get_contents($local, false, stream_context_create(['http' => $options]));
         $status = 0;
+        $location = '';
         foreach ($http_response_header ?? [] as $header) {
             if (preg_match('~^HTTP/\S+\s+(\d{3})~', $header, $m) === 1) {
                 $status = (int) $m[1];
+            } elseif (stripos($header, 'Location:') === 0) {
+                $location = trim(substr($header, 9));
             }
         }
 
-        return [$status, $body];
+        return [$status, $body, $location];
     }
 
     private function destinationTag(): int

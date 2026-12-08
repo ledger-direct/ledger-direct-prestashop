@@ -35,8 +35,9 @@ if (!defined('_PS_VERSION_')) {
  * The quote shown here is the stored one and stays fixed until its expiry
  * passes. Reloading the page never recomputes it — a customer who is mid-way
  * through a wallet transfer must not have the amount change underneath them.
- * Once expired, refreshing is an explicit action, and it updates the stored
- * record in place so the destination account and tag stay the same.
+ * Once expired, refreshing is an explicit action, a POST of the page's form,
+ * and it updates the stored record in place so the destination account and
+ * tag stay the same.
  */
 class LedgerdirectPaymentModuleFrontController extends ModuleFrontController
 {
@@ -51,42 +52,49 @@ class LedgerdirectPaymentModuleFrontController extends ModuleFrontController
     private bool $checkedWithoutResult = false;
 
     /**
-     * The manual "I have sent it, check now" path.
+     * Every render of the page looks at the ledger first, so a reload shows
+     * the current state: the first page after the checkout, a reload, and
+     * "Check payment now", which without JavaScript is a reload of this page
+     * (a GET form, ld_check=1 next to the page's own parameters).
      *
-     * Runs before initContent(), so a payment found here redirects instead of
-     * rendering instructions the customer no longer needs. Deliberately tied
-     * to a button rather than to every page load: a check hits the XRPL node,
-     * and a plain reload must stay free.
+     * The sync goes through syncAndMatchOrder(), throttled per receiving
+     * account like the poll's: a reload inside the window, repeated or from a
+     * bookmark, asks no node and matches against what is stored.
      *
-     * This is also the whole no-JavaScript story. Polling is a convenience for
-     * browsers that run it; without this button, a customer with scripts
-     * disabled would have no way to move the page forward at all.
+     * Runs before initContent(), so what the match finds decides the page as
+     * the poll would: a payment that settles the order redirects to the order
+     * confirmation instead of rendering instructions the customer no longer
+     * needs; a partial or wrong-asset payment is stored and the page shows it.
+     * Only the check button adds the notice that nothing has arrived yet.
      *
-     * The button is a GET form to this page (ld_check=1 next to the page's own
-     * parameters), so the check is a reload of the page that a browser may
-     * repeat or keep as a bookmark. That is safe because the check goes
-     * through syncAndMatchOrder(), whose sync is throttled per receiving
-     * account like the poll's: a repeated check inside the window asks no
-     * node and matches against what is stored.
+     * A failing sync or match must not take the page with it: it is logged,
+     * and the page shows the payment as stored.
      */
     public function postProcess()
     {
-        if (!Tools::isSubmit('ld_check')) {
-            return;
-        }
-
         $order = $this->loadAuthorisedOrder();
         if ($order === null || !PaymentSyncService::isAwaitingPayment($order)) {
             return;
         }
 
-        if (PaymentSyncService::create()->syncAndMatchOrder((int) $order->id)) {
+        try {
+            $settled = PaymentSyncService::create()->syncAndMatchOrder((int) $order->id);
+        } catch (Throwable $exception) {
+            ServiceFactory::getInstance()->getLogger()->error('Could not look for the payment on the payment page', [
+                'id_order' => (int) $order->id,
+                'exception' => $exception->getMessage(),
+            ]);
+
+            return;
+        }
+
+        if ($settled) {
             Tools::redirect($this->confirmationUrl($order));
 
             return;
         }
 
-        $this->checkedWithoutResult = true;
+        $this->checkedWithoutResult = Tools::isSubmit('ld_check');
     }
 
     /**
@@ -245,7 +253,9 @@ class LedgerdirectPaymentModuleFrontController extends ModuleFrontController
      *
      * Only two things produce a new quote: an order that somehow has none
      * (the intent failed to store at checkout), and an explicit refresh of an
-     * expired one. Both go through quoteForOrder($existing), which keeps the
+     * expired one, which only the form's POST asks for: a GET carrying
+     * ld_refresh, from a bookmark or a link, renders the page as it is. Both
+     * go through quoteForOrder($existing), which keeps the
      * destination account and tag — the tag is what ties an incoming ledger
      * transaction back to this order, so reallocating it would orphan a
      * payment already in flight.
@@ -266,7 +276,7 @@ class LedgerdirectPaymentModuleFrontController extends ModuleFrontController
     private function resolvePaymentIntent(Order $order, OrderPaymentIntentRepository $repository, ?PaymentIntent $paymentIntent): ?PaymentIntent
     {
         $expired = $paymentIntent !== null && PaymentIntentPresenter::isExpired($paymentIntent);
-        $refreshRequested = Tools::isSubmit('ld_refresh');
+        $refreshRequested = self::refreshRequested();
 
         if ($paymentIntent !== null && !($expired && $refreshRequested)) {
             return $paymentIntent;
@@ -298,6 +308,12 @@ class LedgerdirectPaymentModuleFrontController extends ModuleFrontController
         PaymentSyncService::create()->storeRefreshedQuote((int) $order->id, $refreshed, self::REFRESH_MATCH_WAIT_SECONDS);
 
         return $repository->find((int) $order->id) ?? $paymentIntent;
+    }
+
+    /** A new quote changes the order, so only a POST asks for one. */
+    private static function refreshRequested(): bool
+    {
+        return ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['ld_refresh']);
     }
 
     /**
