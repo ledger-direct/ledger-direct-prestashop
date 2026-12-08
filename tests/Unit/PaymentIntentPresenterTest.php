@@ -19,6 +19,7 @@ namespace LedgerDirect\Tests\Unit;
 use Hardcastle\LedgerDirect\Core\Payment\PaymentIntent;
 use Hardcastle\LedgerDirect\Core\Payment\SettlementPolicy;
 use LedgerDirect\Presentation\PaymentIntentPresenter;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -254,6 +255,58 @@ final class PaymentIntentPresenterTest extends TestCase
 
         self::assertStringStartsWith('data:image/svg+xml;base64,', $view['qr_data_uri']);
         self::assertStringContainsString('<svg', base64_decode(substr($view['qr_data_uri'], 26), true) ?: '');
+    }
+
+    /**
+     * The number in front of "minutes" is minutes and seconds, as the script
+     * writes it into the same place: 260 seconds left read "4:20", not "260".
+     */
+    public function testTheTimeLeftReadsInMinutesAndSeconds(): void
+    {
+        self::assertSame('4:20', $this->present(self::xrpIntent(expiry: self::NOW + 260))['countdown']);
+        self::assertSame(260, $this->present(self::xrpIntent(expiry: self::NOW + 260))['seconds_left'], 'the script still gets seconds');
+        self::assertSame('0:00', $this->present(self::xrpIntent(expiry: self::NOW - 5))['countdown'], 'expired');
+        self::assertSame('0:00', $this->present(self::xrpIntent(expiry: null))['countdown'], 'no expiry');
+    }
+
+    #[DataProvider('times')]
+    public function testTheCountdownIsWholeMinutesAColonAndTwoDigitSeconds(?int $secondsLeft, string $shown): void
+    {
+        self::assertSame($shown, PaymentIntentPresenter::countdown($secondsLeft));
+    }
+
+    /**
+     * @return array<string, array{0: int|null, 1: string}>
+     */
+    public static function times(): array
+    {
+        return [
+            '260 seconds' => [260, '4:20'],
+            'the default quote' => [300, '5:00'],
+            'under a minute' => [59, '0:59'],
+            'one second past a minute' => [61, '1:01'],
+            'the longest quote' => [3600, '60:00'],
+            'none left' => [0, '0:00'],
+            'past' => [-5, '0:00'],
+            'not known' => [null, '0:00'],
+        ];
+    }
+
+    /**
+     * What the shipped script writes into [data-ld-countdown] every second:
+     * whole minutes, a colon, the seconds with two digits. The server's value
+     * has to be in the same form, or the page changes its reading on the
+     * first tick.
+     */
+    public function testTheScriptWritesMinutesAndSecondsIntoTheSamePlace(): void
+    {
+        $script = (string) file_get_contents(dirname(__DIR__, 2) . '/views/js/ledger-direct-payment-ui/payment-page.js');
+
+        self::assertMatchesRegularExpression(
+            '/"\[data-ld-countdown\]".{0,200}?(\w+)=Math\.floor\((\w+)\/60\),(\w+)=\2%60;\w+\.textContent=\1\+":"\+\(\3<10\?"0":""\)\+\3/',
+            $script,
+            'payment-ui writes the countdown in another form now: change PaymentIntentPresenter::countdown() and this test with it'
+        );
     }
 
     /**

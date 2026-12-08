@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Payment page without JavaScript: "Check payment now" reloads the page; the time left reads 4:20, not 260
 - The module zip is a download: every version from 0.8.1 on has a GitHub release with
   `ledgerdirect.zip`, and the README links the newest one. Before, the zip existed only as an
   artifact of the CI run

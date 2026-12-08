@@ -100,6 +100,7 @@ final class PaymentIntentPresenter
             // Only set while waiting; the core decides whether the quote still
             // stands, and a countdown for a partial payment would be a lie.
             'seconds_left' => $status['seconds_left'],
+            'countdown' => self::countdown($status['seconds_left']),
             'amount' => $amountRequested,
             'amount_paid' => $amountPaid,
             'shortfall' => $shortfall,
@@ -124,6 +125,20 @@ final class PaymentIntentPresenter
     public static function isExpired(PaymentIntent $paymentIntent): bool
     {
         return $paymentIntent->expiry !== null && $paymentIntent->expiry <= time();
+    }
+
+    /**
+     * The time the amount is guaranteed for, as the page script writes it into
+     * [data-ld-countdown] every second: whole minutes, a colon, the seconds
+     * with two digits (260 → "4:20"). The page renders it in the same form, so
+     * a browser without JavaScript reads minutes in front of "minutes", not
+     * seconds. Nothing left, or no expiry, reads "0:00".
+     */
+    public static function countdown(?int $secondsLeft): string
+    {
+        $seconds = max(0, $secondsLeft ?? 0);
+
+        return intdiv($seconds, 60) . ':' . sprintf('%02d', $seconds % 60);
     }
 
     /**

@@ -172,7 +172,8 @@
 
               {if $ld_intent.expiry}
                 <div class="ld-timer" data-ld-timer data-ld-block="waiting" aria-live="off"{if $state !== 'waiting'} hidden{/if}>
-                  {l s='Amount guaranteed for %countdown% minutes' sprintf=['%countdown%' => "<strong data-ld-countdown>{$ld_intent.seconds_left|intval}</strong>"] d='Modules.Ledgerdirect.Shop'}
+                  {* Minutes and seconds (m:ss), as the script writes them into the same place every second; the sentence says minutes. *}
+                  {l s='Amount guaranteed for %countdown% minutes' sprintf=['%countdown%' => "<strong data-ld-countdown>{$ld_intent.countdown|escape:'html':'UTF-8'}</strong>"] d='Modules.Ledgerdirect.Shop'}
                   <div class="ld-timer-bar" aria-hidden="true"><span data-ld-timer-bar style="width: 100%"></span></div>
                 </div>
               {/if}
@@ -283,8 +284,17 @@
               <span data-ld-status-for="wrong_asset"{if $state !== 'wrong_asset'} hidden{/if}>{l s='Payment in the wrong token received. Waiting for the right amount.' d='Modules.Ledgerdirect.Shop'}</span>
               <span data-ld-status-for="expired"{if $state !== 'expired'} hidden{/if}>{l s='A late payment of the old amount is still recognised.' d='Modules.Ledgerdirect.Shop'}</span>
             </div>
-            {* The manual path, and the only one a browser without JavaScript has: a plain post back to this page. *}
-            <form method="post" action="{$ld_self_url|escape:'html':'UTF-8'}" data-ld-check-form>
+            {*
+              The manual path, and the only one a browser without JavaScript has: a reload of this
+              page that checks for the payment through the same throttled sync as the poll. The
+              script turns it into a poll. GET, so a repeated or bookmarked check does no more than
+              a reload; a browser drops the query of a GET form's action, so the page's parameters
+              are hidden fields. Getting a new amount changes the order and stays a POST.
+            *}
+            <form method="get" action="{$ld_check_form.action|escape:'html':'UTF-8'}" data-ld-check-form>
+              {foreach $ld_check_form.fields as $field}
+                <input type="hidden" name="{$field.name|escape:'html':'UTF-8'}" value="{$field.value|escape:'html':'UTF-8'}">
+              {/foreach}
               <button type="submit" name="ld_check" value="1" class="ld-btn ld-btn--secondary" data-ld-check>
                 <span data-ld-check-label="idle">{l s='Check payment now' d='Modules.Ledgerdirect.Shop'}</span>
                 <span data-ld-check-label="busy" hidden><span class="ld-spinner" aria-hidden="true"></span> {l s='Checking …' d='Modules.Ledgerdirect.Shop'}</span>
