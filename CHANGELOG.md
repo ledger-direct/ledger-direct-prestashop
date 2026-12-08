@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Payment page: the QR code of an expired amount is blurred, also the one the server draws (payment-ui 0.6.1)
 - Payment page: every load looks for the payment (throttled); a new amount is requested only by POST
 - Payment page without JavaScript: "Check payment now" reloads the page; the time left reads 4:20, not 260
 - The module zip is a download: every version from 0.8.1 on has a GitHub release with
