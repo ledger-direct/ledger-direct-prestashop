@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "9e3ebbe88f18b005f48bea9e18ed2026",
+    "content-hash": "a7249dc0725b02f7e98b7ea913f4e2d6",
     "packages": [
         {
             "name": "bacon/bacon-qr-code",
@@ -504,16 +504,16 @@
         },
         {
             "name": "hardcastle/ledger-direct-core",
-            "version": "0.13.2",
+            "version": "0.14.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/ledger-direct/ledger-direct-core-php.git",
-                "reference": "1b11d7ce46e7379b12de515c32b2d672b5d9d434"
+                "reference": "26b2204bb9c0dd64a4bfc660c6b57e6934ab5be5"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/ledger-direct/ledger-direct-core-php/zipball/1b11d7ce46e7379b12de515c32b2d672b5d9d434",
-                "reference": "1b11d7ce46e7379b12de515c32b2d672b5d9d434",
+                "url": "https://api.github.com/repos/ledger-direct/ledger-direct-core-php/zipball/26b2204bb9c0dd64a4bfc660c6b57e6934ab5be5",
+                "reference": "26b2204bb9c0dd64a4bfc660c6b57e6934ab5be5",
                 "shasum": ""
             },
             "require": {
@@ -552,9 +552,9 @@
             "description": "LedgerDirect Core - platform-agnostic XRPL/commerce logic shared across all LedgerDirect plugins",
             "support": {
                 "issues": "https://github.com/ledger-direct/ledger-direct-core-php/issues",
-                "source": "https://github.com/ledger-direct/ledger-direct-core-php/tree/0.13.2"
+                "source": "https://github.com/ledger-direct/ledger-direct-core-php/tree/0.14.1"
             },
-            "time": "2026-12-02T10:27:23+00:00"
+            "time": "2026-12-08T17:24:32+00:00"
         },
         {
             "name": "psr/clock",
